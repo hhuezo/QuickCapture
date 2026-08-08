@@ -19,9 +19,11 @@ struct CaptureDisplay: Identifiable, Hashable {
     let frame: CGRect
     let isMain: Bool
     let index: Int
+    let pixelSize: CGSize
+    let scaleFactor: CGFloat
 
     var menuTitle: String {
-        let size = "\(Int(frame.width))×\(Int(frame.height))"
+        let size = "\(Int(pixelSize.width))×\(Int(pixelSize.height)) px"
         if isMain {
             return "\(name) (principal) · \(size)"
         }
@@ -35,12 +37,18 @@ enum ScreenCaptureService {
         let mainID = NSScreen.main.flatMap { screenDisplayID($0) }
         return NSScreen.screens.enumerated().compactMap { index, screen in
             guard let id = screenDisplayID(screen) else { return nil }
+            let scale = screen.backingScaleFactor
             return CaptureDisplay(
                 id: id,
                 name: screen.localizedName.isEmpty ? "Pantalla \(index + 1)" : screen.localizedName,
                 frame: screen.frame,
                 isMain: id == mainID,
-                index: index
+                index: index,
+                pixelSize: CGSize(
+                    width: screen.frame.width * scale,
+                    height: screen.frame.height * scale
+                ),
+                scaleFactor: scale
             )
         }
     }
@@ -51,14 +59,24 @@ enum ScreenCaptureService {
         }
         return CGDirectDisplayID(number.uint32Value)
     }
-    /// Returns true only when Screen Recording is already granted.
-    /// Does not show any UI or system prompt.
+
+    private static func nsScreen(for displayID: CGDirectDisplayID) -> NSScreen? {
+        NSScreen.screens.first { screenDisplayID($0) == displayID }
+    }
+
+    /// Pixel scale for an SCDisplay (Retina = 2, etc.).
+    private static func scaleFactor(for display: SCDisplay) -> CGFloat {
+        if let screen = nsScreen(for: display.displayID) {
+            return max(screen.backingScaleFactor, 1)
+        }
+        let fromSC = CGFloat(display.width) / max(display.frame.width, 1)
+        return max(fromSC, 1)
+    }
+
     static func hasScreenRecordingPermission() -> Bool {
         CGPreflightScreenCaptureAccess()
     }
 
-    /// Confirms permission with a lightweight ScreenCaptureKit probe.
-    /// Never presents the capture overlay; may briefly touch SC APIs.
     static func verifyPermission() async -> Bool {
         guard CGPreflightScreenCaptureAccess() else { return false }
         do {
@@ -69,8 +87,6 @@ enum ScreenCaptureService {
         }
     }
 
-    /// Asks the system for Screen Recording access if needed.
-    /// Call only from an alert flow — never under a fullscreen overlay.
     @discardableResult
     static func requestScreenRecordingPermission() -> Bool {
         CGRequestScreenCaptureAccess()
@@ -89,14 +105,12 @@ enum ScreenCaptureService {
         }
     }
 
-    /// Captures the full screen under the mouse, or the main screen as fallback.
     static func captureFullScreen() async throws -> CGImage {
         let screen = screenUnderMouse() ?? NSScreen.main ?? NSScreen.screens.first
         guard let screen else { throw ScreenCaptureError.noDisplay }
         return try await captureRegion(screen.frame)
     }
 
-    /// Captures a specific display by id.
     static func captureDisplay(id: CGDirectDisplayID) async throws -> CGImage {
         guard let display = availableDisplays().first(where: { $0.id == id }) else {
             throw ScreenCaptureError.noDisplay
@@ -109,7 +123,8 @@ enum ScreenCaptureService {
         return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
     }
 
-    /// Captures a region expressed in AppKit global coordinates (origin bottom-left of primary screen).
+    /// Captures a region in AppKit global coordinates (origin bottom-left of primary screen)
+    /// at the display's native Retina pixel resolution.
     static func captureRegion(_ appKitRect: CGRect) async throws -> CGImage {
         guard await verifyPermission() else {
             throw ScreenCaptureError.noPermission
@@ -127,26 +142,63 @@ enum ScreenCaptureService {
             throw ScreenCaptureError.captureFailed
         }
 
-        let scaleX = CGFloat(display.width) / display.frame.width
-        let scaleY = CGFloat(display.height) / display.frame.height
+        let scale = scaleFactor(for: display)
 
-        // sourceRect uses points with origin at the top-left of the display.
+        // Capturar el display completo a resolución nativa y luego recortar:
+        // más nítido que pedir un sourceRect escalado (evita downscale interno).
+        let fullImage = try await captureDisplayNative(display, scale: scale)
+
+        let isFullDisplay =
+            abs(intersection.width - display.frame.width) < 1
+            && abs(intersection.height - display.frame.height) < 1
+            && abs(intersection.minX - display.frame.minX) < 1
+            && abs(intersection.minY - display.frame.minY) < 1
+
+        if isFullDisplay {
+            return fullImage
+        }
+
         let localX = intersection.origin.x - display.frame.origin.x
         let localYFromBottom = intersection.origin.y - display.frame.origin.y
-        let sourceRect = CGRect(
+        // Top-left point space within the display.
+        let pointRect = CGRect(
             x: localX,
             y: display.frame.height - localYFromBottom - intersection.height,
             width: intersection.width,
             height: intersection.height
         )
 
+        var pixelRect = CGRect(
+            x: (pointRect.origin.x * scale).rounded(.down),
+            y: (pointRect.origin.y * scale).rounded(.down),
+            width: (pointRect.width * scale).rounded(.up),
+            height: (pointRect.height * scale).rounded(.up)
+        ).integral
+
+        let bounds = CGRect(x: 0, y: 0, width: fullImage.width, height: fullImage.height)
+        pixelRect = pixelRect.intersection(bounds)
+        guard pixelRect.width >= 1, pixelRect.height >= 1,
+              let cropped = fullImage.cropping(to: pixelRect) else {
+            throw ScreenCaptureError.captureFailed
+        }
+        return cropped
+    }
+
+    private static func captureDisplayNative(_ display: SCDisplay, scale: CGFloat) async throws -> CGImage {
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let configuration = SCStreamConfiguration()
-        configuration.sourceRect = sourceRect
-        configuration.width = max(1, Int(intersection.width * scaleX))
-        configuration.height = max(1, Int(intersection.height * scaleY))
+
+        // Prefer SCDisplay pixel size; fall back to frame × backing scale.
+        let pixelWidth = max(display.width, Int((display.frame.width * scale).rounded()))
+        let pixelHeight = max(display.height, Int((display.frame.height * scale).rounded()))
+
+        configuration.width = pixelWidth
+        configuration.height = pixelHeight
         configuration.showsCursor = false
+        configuration.scalesToFit = false
         configuration.captureResolution = .best
+        // BGRA nativo evita conversiones que suavizan el resultado.
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
 
         do {
             return try await SCScreenshotManager.captureImage(

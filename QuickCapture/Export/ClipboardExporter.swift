@@ -10,20 +10,18 @@ enum ClipboardExporter {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
 
+        // Mantener píxeles nativos (Retina) sin reescalar al copiar.
         let rep = NSBitmapImageRep(cgImage: image)
-        let nsImage = NSImage(size: NSSize(width: image.width, height: image.height))
-        nsImage.addRepresentation(rep)
+        rep.size = NSSize(width: image.width, height: image.height)
 
-        // PNG + NSImage para máxima compatibilidad al pegar.
-        if let png = rep.representation(using: .png, properties: [:]) {
-            pasteboard.declareTypes([.png, .tiff], owner: nil)
-            pasteboard.setData(png, forType: .png)
-            if let tiff = nsImage.tiffRepresentation {
-                pasteboard.setData(tiff, forType: .tiff)
-            }
-        } else {
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            let fallback = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             pasteboard.clearContents()
-            pasteboard.writeObjects([nsImage])
+            pasteboard.writeObjects([fallback])
+            return
         }
+
+        pasteboard.declareTypes([.png], owner: nil)
+        pasteboard.setData(png, forType: .png)
     }
 }
