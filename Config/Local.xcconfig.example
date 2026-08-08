@@ -1,0 +1,8 @@
+// Copia este archivo como Local.xcconfig y pon tu Team ID.
+// Local.xcconfig NO se sube a git.
+//
+// cp Config/Local.xcconfig.example Config/Local.xcconfig
+//
+// Tu Team ID está en: https://developer.apple.com/account → Membership details
+
+DEVELOPMENT_TEAM = YOUR_TEAM_ID

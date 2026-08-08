@@ -1,0 +1,3 @@
+// Shared build settings (committed).
+// Secrets / personal signing live in Local.xcconfig (gitignored).
+#include? "Local.xcconfig"

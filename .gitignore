@@ -1,0 +1,8 @@
+DerivedData/
+build/
+.DS_Store
+xcuserdata/
+*.xcuserstate
+
+# Credenciales / Team ID local (no subir a git)
+Config/Local.xcconfig
