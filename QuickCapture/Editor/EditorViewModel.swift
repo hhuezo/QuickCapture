@@ -393,8 +393,14 @@ final class EditorViewModel {
     // MARK: - Export
 
     func renderedImage() -> CGImage {
+        // Sin anotaciones: devolver la captura original (ya va en orientación correcta).
+        if spotlights.isEmpty && markers.isEmpty {
+            return image
+        }
+
         let width = image.width
         let height = image.height
+        let canvasHeight = CGFloat(height)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
 
@@ -410,17 +416,18 @@ final class EditorViewModel {
             return image
         }
 
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
+        // No invertir el CTM: eso dejaba la imagen boca abajo al pegar/guardar.
+        // Las anotaciones están en coords top-left; se convierten a bottom-left de CG.
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
 
         if !spotlights.isEmpty {
             context.setFillColor(CGColor(gray: 0, alpha: veilOpacity))
             context.addRect(CGRect(x: 0, y: 0, width: width, height: height))
             for spot in spotlights {
+                let r = cgRect(spot.rect, canvasHeight: canvasHeight)
                 switch spot.shape {
-                case .rect: context.addRect(spot.rect)
-                case .ellipse: context.addEllipse(in: spot.rect)
+                case .rect: context.addRect(r)
+                case .ellipse: context.addEllipse(in: r)
                 }
             }
             context.drawPath(using: .eoFill)
@@ -433,15 +440,15 @@ final class EditorViewModel {
             context.setLineJoin(.round)
             switch marker.kind {
             case .rect(let r):
-                context.stroke(r)
+                context.stroke(cgRect(r, canvasHeight: canvasHeight))
             case .ellipse(let r):
-                context.strokeEllipse(in: r)
+                context.strokeEllipse(in: cgRect(r, canvasHeight: canvasHeight))
             case .freehand(let points):
                 guard let first = points.first else { continue }
                 context.beginPath()
-                context.move(to: first)
+                context.move(to: cgPoint(first, canvasHeight: canvasHeight))
                 for point in points.dropFirst() {
-                    context.addLine(to: point)
+                    context.addLine(to: cgPoint(point, canvasHeight: canvasHeight))
                 }
                 context.strokePath()
             }
@@ -478,5 +485,19 @@ final class EditorViewModel {
             x: min(max(point.x, rect.minX), rect.maxX),
             y: min(max(point.y, rect.minY), rect.maxY)
         )
+    }
+
+    /// Convierte un rect top-left (UI) a bottom-left (CGContext).
+    private func cgRect(_ rect: CGRect, canvasHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: rect.origin.x,
+            y: canvasHeight - rect.origin.y - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    private func cgPoint(_ point: CGPoint, canvasHeight: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: canvasHeight - point.y)
     }
 }
